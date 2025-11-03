@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="sq">
+<head>
+<meta charset="utf-8" />
+<title>AirQ Pilot — Gauge + Grafika (v5 CO₂)</title>
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<style>
+  :root{--primary:#16a085;--bg:#f4f6f9;--card:#fff;--muted:#6b7280}
+  body{margin:0;font-family:Inter,Arial,Helvetica,sans-serif;background:var(--bg);color:#111}
+  header{padding:10px 14px;background:#0b57a4;color:#fff;display:flex;align-items:center;gap:12px}
+  header h1{font-size:18px;margin:0}
+  header p{margin:0;font-size:13px;opacity:0.95}
+
+  .toolbar{display:flex;gap:8px;padding:10px 12px;align-items:center;flex-wrap:wrap;background:transparent}
+  .toolbar button, .toolbar select, .toolbar .preset {background:var(--primary);color:#fff;border:0;padding:8px 12px;border-radius:8px;cursor:pointer;font-size:13px}
+  .toolbar select{background:#fff;color:#111;border:1px solid #ddd;padding:7px 10px}
+  .toolbar .muted{color:var(--muted);font-size:13px;margin-right:6px}
+  .layout{padding:12px;display:flex;gap:12px;flex-wrap:wrap}
+
+  .col-left{flex:1 1 420px;min-width:320px}
+  .gauges{display:flex;flex-wrap:wrap;gap:10px;padding:10px;background:var(--card);border-radius:10px;box-shadow:0 4px 14px rgba(10,10,20,0.06)}
+  .gcard{width:180px;min-width:140px;background:#fff;padding:10px;border-radius:10px;text-align:center;box-shadow:0 2px 6px rgba(10,10,20,0.05)}
+  .gcard h4{font-size:13px;margin:6px 0}
+  .gval{font-weight:700;font-size:1.1rem;margin-top:-70px;color:#111}
+  .gstatus{font-weight:700;margin-top:6px;font-size:0.9rem}
+
+  .col-right{flex:2 1 680px;min-width:320px}
+  .charts-panel{background:var(--card);padding:10px;border-radius:10px;box-shadow:0 4px 14px rgba(10,10,20,0.06)}
+  .chart-controls{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+  .chart-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .chart-box{background:#fff;padding:8px;border-radius:8px;box-shadow:0 2px 8px rgba(10,10,20,0.04)}
+  canvas{width:100% !important;height:220px !important}
+  .full-width canvas{height:360px !important}
+
+  @media(max-width:900px){ .layout{flex-direction:column} .chart-grid{grid-template-columns:1fr} }
+</style>
+</head>
+<body>
+
+<header>
+  <div>
+    <h1>AirQ Pilot Dashboard v5 CO₂</h1>
+    <p>Gauge + Status | Grafika interaktive — periudha X e përmirësuar</p>
+  </div>
+</header>
+
+<div class="toolbar" role="toolbar" aria-label="Kontroll Dashboard">
+  <div class="muted">Pamja:</div>
+  <button id="btnGauges">🕹️ Gauge + Numra</button>
+  <button id="btnCharts">📈 Grafika</button>
+
+  <div style="width:12px"></div>
+
+  <div class="muted">Preset:</div>
+  <button class="preset" data-preset="all">Të gjitha</button>
+  <button class="preset" data-preset="pm">PM2.5 & PM10</button>
+  <button class="preset" data-preset="meteo">Temp & Lagështia & Presion</button>
+  <button class="preset" data-preset="iaq">IAQ & CO₂</button>
+
+  <div style="width:12px"></div>
+
+  <div class="muted">Zgjidhje e avancuar:</div>
+  <select id="selAdvanced" multiple size="1" style="min-width:220px"></select>
+
+  <div style="width:12px"></div>
+
+  <div class="muted">Periudha:</div>
+  <select id="selInterval">
+    <option value="1D">1 Ditë</option>
+    <option value="7D" selected>7 Ditë</option>
+    <option value="30D">30 Ditë</option>
+  </select>
+
+  <div style="flex:1"></div>
+  <button id="btnApply" style="background:#0b57a4">Apliko</button>
+</div>
+
+<div class="layout">
+  <div class="col-left">
+    <div class="gauges" id="gaugesContainer" aria-live="polite"></div>
+  </div>
+
+  <div class="col-right">
+    <div class="charts-panel">
+      <div class="chart-controls">
+        <div class="muted">Grafiket shfaqen 2×2 (<=4). Zgjidh deri në 4 për krahasim)</div>
+      </div>
+
+      <div id="chartGrid" class="chart-grid">
+        <div class="chart-box" id="chartBox0"><canvas id="chart0"></canvas></div>
+        <div class="chart-box" id="chartBox1"><canvas id="chart1"></canvas></div>
+        <div class="chart-box" id="chartBox2"><canvas id="chart2"></canvas></div>
+        <div class="chart-box" id="chartBox3"><canvas id="chart3"></canvas></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* CONFIG */
+const CHANNEL_ID = "3063458";
+const READ_KEY = "M9FREKWAILS45VAQ";
+
+// SENSORS array updated: field6 is now CO₂
+const SENSORS = [
+  {id:1,key:'field1',name:'Temperatura (°C)',unit:'°C'},
+  {id:2,key:'field2',name:'Lagështia (%)',unit:'%'},
+  {id:3,key:'field3',name:'Presioni (hPa)',unit:'hPa'},
+  {id:4,key:'field4',name:'Rezistenca e Gazit (kΩ)',unit:'kΩ'},
+  {id:5,key:'field5',name:'IAQ',unit:''},
+  {id:6,key:'field6',name:'CO₂ (ppm)',unit:'ppm'},
+  {id:7,key:'field7',name:'PM2.5 (µg/m³)',unit:'µg/m³'},
+  {id:8,key:'field8',name:'PM10 (µg/m³)',unit:'µg/m³'}
+];
+
+const Y_RANGES = {
+  'Temperatura (°C)': {min:0,max:50},
+  'Lagështia (%)': {min:0,max:100},
+  'Presioni (hPa)': {min:900,max:1100},
+  'PM2.5 (µg/m³)': {min:0,max:150},
+  'PM10 (µg/m³)': {min:0,max:200},
+  'IAQ': {min:0,max:500},
+  'CO₂ (ppm)': {min:300,max:2000}
+};
+
+const COLORS = ['#1f77b4','#ff7f0e','#2ca02c','#d62728','#9467bd','#8c564b','#e377c2','#7f7f7f'];
+
+function thingspeakURL(results){
+  return `https://api.thingspeak.com/channels/${CHANNEL_ID}/feeds.json?api_key=${READ_KEY}&results=${results}`;
+}
+
+const gaugesContainer = document.getElementById('gaugesContainer');
+const selAdvanced = document.getElementById('selAdvanced');
+const selInterval = document.getElementById('selInterval');
+const btnApply = document.getElementById('btnApply');
+const btnGauges = document.getElementById('btnGauges');
+const btnCharts = document.getElementById('btnCharts');
+const presets = document.querySelectorAll('.preset');
+const chartBoxes = [document.getElementById('chartBox0'),document.getElementById('chartBox1'),document.getElementById('chartBox2'),document.getElementById('chartBox3')];
+const chartCanvases = [document.getElementById('chart0'),document.getElementById('chart1'),document.getElementById('chart2'),document.getElementById('chart3')];
+
+let latestFeed = null;
+let chartObjects = [null,null,null,null];
+
+/* populate advanced select */
+function populateAdvanced(){
+  selAdvanced.innerHTML = '';
+  SENSORS.forEach((s,i)=>{
+    const opt = document.createElement('option');
+    opt.value = i;
+    opt.textContent = s.name;
+    selAdvanced.appendChild(opt);
+  });
+}
+
+/* gauge color/status */
+function getGaugeColor(val,index){
+  switch(index){
+    case 0: return val<20? '#3498db' : val<25? '#2ecc71' : val<30? '#f1c40f' : '#e74c3c';
+    case 1: return val<40? '#f1c40f' : val<60? '#2ecc71' : '#e74c3c';
+    case 2: return (val>1000 && val<1020)? '#2ecc71' : '#f39c12';
+    case 3: return val>100? '#2ecc71' : val>50? '#f1c40f' : '#e74c3c';
+    case 4: return val<=50? '#2ecc71' : val<=100? '#f1c40f' : val<=150? '#e67e22' : '#e74c3c';
+    case 5: return val<=800? '#2ecc71' : val<=1200? '#f1c40f' : val<=1600? '#e67e22' : '#e74c3c';
+    case 6: return val<=12? '#2ecc71' : val<=35.4? '#f1c40f' : val<=55.4? '#e67e22' : '#e74c3c';
+    case 7: return val<=50? '#2ecc71' : val<=100? '#f1c40f' : val<=150? '#e67e22' : '#e74c3c';
+    default: return '#16a085';
+  }
+}
+function getGaugeStatusShort(val,index){
+  const color = getGaugeColor(val,index);
+  if(color=='#2ecc71') return {t:'Mirë',c:color};
+  if(color=='#f1c40f') return {t:'Moderate',c:color};
+  if(color=='#e67e22') return {t:'Keq',c:color};
+  if(color=='#e74c3c') return {t:'Sh.Keq',c:color};
+  return {t:'—',c:'#16a085'};
+}
+
+/* Render gauges */
+async function renderGauges(){
+  try{
+    const res = await fetch(thingspeakURL(1));
+    const j = await res.json();
+    latestFeed = j.feeds && j.feeds[0] ? j.feeds[0] : null;
+    if(!latestFeed){ gaugesContainer.innerHTML = '<div style="padding:12px;color:#b71c1c">Nuk u gjendën të dhëna në kanal</div>'; return; }
+
+    gaugesContainer.innerHTML = '';
+    SENSORS.forEach((s,i)=>{
+      const raw = latestFeed[s.key];
+      const val = raw === null || raw === undefined || raw === '' ? 0 : parseFloat(raw);
+      const st = getGaugeStatusShort(val,i);
+      const div = document.createElement('div');
+      div.className = 'gcard';
+      div.innerHTML = `
+        <h4>${s.name}</h4>
+        <canvas id="gauge_canvas_${i}"></canvas>
+        <div class="gval">${isNaN(val)?'—':val} ${s.unit || ''}</div>
+        <div class="gstatus" id="gstatus_${i}" style="color:${st.c}">${st.t}</div>
+      `;
+      gaugesContainer.appendChild(div);
+    });
+
+    SENSORS.forEach((s,i)=>{
+      const raw = latestFeed[s.key];
+      const val = raw === null || raw === undefined || raw === '' ? 0 : parseFloat(raw);
+      const color = getGaugeColor(val,i);
+      const ctx = document.getElementById(`gauge_canvas_${i}`).getContext('2d');
+      new Chart(ctx, {
+        type: 'doughnut',
+        data: { labels: ['Value','Remaining'], datasets: [{ data: [Math.min(val,100), Math.max(0,100 - Math.min(val,100))], backgroundColor: [color,'#ecf0f1'], borderWidth: 0 }] },
+        options: { rotation: -90, circumference: 180, cutout: '70%', plugins:{ legend:{display:false}, tooltip:{enabled:false} } }
+      });
+    });
+
+  }catch(err){
+    console.error('Gauges error',err);
+    gaugesContainer.innerHTML = `<div style="padding:12px;color:#b71c1c">Gabim në marrjen e të dhënave.</div>`;
+  }
+}
+
+/* Render charts with improved X-axis */
+async function renderCharts(selectedIndexes, interval){
+  if(!selectedIndexes || selectedIndexes.length===0) selectedIndexes = SENSORS.map((_,i)=>i).slice(0,4);
+  if(selectedIndexes.length>4) selectedIndexes = selectedIndexes.slice(0,4);
+
+  let results = 288;
+  if(interval==='1D') results = 288;
+  if(interval==='7D') results = 288*7;
+  if(interval==='30D') results = 288*30;
+
+  try{
+    const res = await fetch(thingspeakURL(results));
+    const j = await res.json();
+    const feeds = j.feeds || [];
+    if(feeds.length===0){ chartGridEmpty(); return; }
+
+    const labels = feeds.map((f,i)=>{
+      const d = new Date(f.created_at);
+      if(interval==='1D'){ return `${d.getHours()}:00`; }
+      if(interval==='7D'){ return `${d.getDate()}/${d.getMonth()+1}`; }
+      if(interval==='30D'){ return i % 2 === 0 ? `${d.getDate()}/${d.getMonth()+1}` : ''; }
+      return '';
+    });
+
+    for(let i=0;i<4;i++){ if(chartObjects[i]){ chartObjects[i].destroy(); chartObjects[i]=null; } chartBoxes[i].classList.remove('full-width'); chartBoxes[i].style.display='block'; }
+
+    if(selectedIndexes.length===1){
+      chartBoxes.forEach((b,idx)=> b.style.display = idx===0 ? 'block' : 'none');
+      chartBoxes[0].classList.add('full-width');
+    } else {
+      chartBoxes.forEach(b=> b.style.display='block');
+      chartBoxes.forEach(b=> b.classList.remove('full-width'));
+    }
+
+    for(let idx=0; idx<selectedIndexes.length; idx++){
+      const sIndex = selectedIndexes[idx];
+      const s = SENSORS[sIndex];
+      const dataArr = feeds.map(f => {
+        const v = f[s.key];
+        return (v === null || v === undefined || v === '') ? NaN : parseFloat(v);
+      });
+      const yConfig = Y_RANGES[s.name] ? { min: Y_RANGES[s.name].min, max: Y_RANGES[s.name].max } : {};
+      const ctx = chartCanvases[idx].getContext('2d');
+      chartObjects[idx] = new Chart(ctx, {
+        type: 'line',
+        data: { labels, datasets:[{ label:`${s.name} ${s.unit||''}`, data:dataArr, borderColor:COLORS[sIndex%COLORS.length], backgroundColor:COLORS[sIndex%COLORS.length], pointRadius:0, tension:0.25, fill:false }] },
+        options: {
+          responsive:true,
+          interaction:{mode:'index', intersect:false},
+          plugins:{ legend:{display:true,position:'bottom'},
+                    tooltip:{callbacks:{ label:(ctx)=>`${s.name}: ${ctx.formattedValue} ${s.unit||''}` }} },
+          scales:{ x:{ display:true }, y: Object.assign({beginAtZero:false},yConfig) }
+        }
+      });
+    }
+
+  }catch(err){
+    console.error('Charts error',err);
+    chartGridEmpty();
+  }
+}
+
+function chartGridEmpty(){
+  for(let i=0;i<4;i++){
+    if(chartObjects[i]){ chartObjects[i].destroy(); chartObjects[i]=null; }
+    const ctx = chartCanvases[i].getContext('2d'); ctx.clearRect(0,0,chartCanvases[i].width,chartCanvases[i].height);
+    chartBoxes[i].style.display='block';
+  }
+}
+
+/* UI wiring */
+function activateView(view){
+  if(view==='gauges'){
+    document.querySelector('.col-left').style.display='block';
+    document.querySelector('.col-right').style.display='none';
+  } else {
+    document.querySelector('.col-left').style.display='none';
+    document.querySelector('.col-right').style.display='block';
+  }
+}
+
+/* preset handlers */
+Array.from(presets).forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    const p = btn.dataset.preset;
+    if(p==='all'){ for(let i=0;i<selAdvanced.options.length;i++) selAdvanced.options[i].selected=true; }
+    else if(p==='pm'){ [6,7].forEach(i=>selAdvanced.options[i].selected=true); for(let i=0;i<selAdvanced.options.length;i++) if(![6,7].includes(i)) selAdvanced.options[i].selected=false; }
+    else if(p==='meteo'){ [0,1,2].forEach(i=>selAdvanced.options[i].selected=true); for(let i=0;i<selAdvanced.options.length;i++) if(![0,1,2].includes(i)) selAdvanced.options[i].selected=false; }
+    else if(p==='iaq'){ [4,5].forEach(i=>selAdvanced.options[i].selected=true); for(let i=0;i<selAdvanced.options.length;i++) if(![4,5].includes(i)) selAdvanced.options[i].selected=false; }
+    const selected = Array.from(selAdvanced.selectedOptions).map(o=>parseInt(o.value));
+    renderCharts(selected, selInterval.value);
+  });
+});
+
+/* apply button */
+btnApply.addEventListener('click', ()=>{
+  const selected = Array.from(selAdvanced.selectedOptions).map(o=>parseInt(o.value));
+  renderCharts(selected, selInterval.value);
+});
+
+btnGauges.addEventListener('click', ()=>activateView('gauges'));
+btnCharts.addEventListener('click', ()=>activateView('charts'));
+
+/* init */
+populateAdvanced();
+renderGauges();
+activateView('gauges');
+setInterval(renderGauges,60000);
+
+</script>
+
+</body>
+</html>
